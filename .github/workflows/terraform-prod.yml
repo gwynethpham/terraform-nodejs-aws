@@ -1,0 +1,71 @@
+name: Terraform Production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-prod
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    # Plan uses the same production role; the approval gate is on the apply job's environment.
+    environment: production-plan
+    defaults:
+      run:
+        working-directory: environments/prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+        working-directory: .
+      - run: terraform init -backend-config=backend.hcl
+      - run: terraform validate
+      - run: terraform plan -out=prod.tfplan
+      - run: terraform show -no-color prod.tfplan > plan.txt && cat plan.txt >> "$GITHUB_STEP_SUMMARY"
+      # The saved plan contains state (and generated secrets): keep it short-lived.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prod-tfplan
+          path: environments/prod/prod.tfplan
+          retention-days: 1
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    # Configure required reviewers on this environment: the job waits for approval
+    # after reviewers have read the plan in the "plan" job summary.
+    environment: production
+    defaults:
+      run:
+        working-directory: environments/prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: prod-tfplan
+          path: environments/prod
+      - run: terraform init -backend-config=backend.hcl
+      - run: terraform apply prod.tfplan

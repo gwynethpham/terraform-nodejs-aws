@@ -1,0 +1,47 @@
+name: Deploy frontend
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/frontend/**"]
+  # Run by hand after adding/changing a VITE_* variable (no code change needed).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: npm ci
+        working-directory: app/frontend
+      # Every GitHub variable whose name starts with VITE_ (repo or "dev" environment) is passed
+      # to the build, so adding one needs no workflow change. These values end up in public JS:
+      # never put a secret in a VITE_* variable.
+      - name: Write .env.production.local from VITE_* variables
+        env:
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          echo "$VARS_JSON" \
+            | jq -r 'to_entries[] | select(.key | startswith("VITE_")) | "\(.key)=\(.value)"' \
+            > app/frontend/.env.production.local
+          echo "Frontend build variables:"; cut -d= -f1 app/frontend/.env.production.local
+          grep -q '^VITE_API_BASE_URL=' app/frontend/.env.production.local \
+            || { echo "::error::GitHub variable VITE_API_BASE_URL is not set"; exit 1; }
+      - run: npm run build
+        working-directory: app/frontend
+      - run: aws s3 sync app/frontend/dist/ "s3://${{ vars.FRONTEND_BUCKET }}/" --delete
+      - run: aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" --paths "/*"
