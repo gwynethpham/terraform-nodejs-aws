@@ -1,0 +1,19 @@
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+# Saved plans contain a full copy of state (including generated secrets)
+tfplan
+crash.log
+*.tfvars
+!terraform.tfvars.example
+# Environment tfvars hold no secrets and are needed by CI (secrets live in Secrets Manager)
+!environments/*/terraform.tfvars
+!bootstrap/terraform.tfvars
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+.DS_Store
